@@ -1,1015 +1,520 @@
+"""
+Calculator AI — a Streamlit app
+--------------------------------
+Features
+  1. Smart Calculator : button keypad + typed expressions (sin, cos, log, sqrt, ^, %, π, e)
+  2. AI Math Assistant: ask in plain English, e.g.
+        "solve x^2 - 5x + 6 = 0"
+        "derivative of sin(x)*x^2"
+        "integrate x^2 from 0 to 3"
+        "limit of sin(x)/x as x -> 0"
+        "simplify (x^2-1)/(x-1)"
+        "factor x^3 - 8"   "expand (x+2)^3"
+        "what is 15% of 240"   "square root of 144"
+  3. Graph Plotter    : plot up to 3 functions of x
+  4. History          : every result is saved and can be downloaded as CSV
 
-import streamlit as st
-import sympy as sp
+Run:
+    pip install -r requirements.txt
+    streamlit run app.py
+"""
+
+import re
+from datetime import datetime
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-import plotly.express as px
-import math
-import re
-from datetime import datetime
-from scipy import stats
-
-# =========================================================
-# PAGE CONFIGURATION
-# =========================================================
-
-st.set_page_config(
-    page_title="Calculator AI | Mathematical Assistant",
-    page_icon="🧮",
-    layout="wide",
-    initial_sidebar_state="expanded"
+import streamlit as st
+import sympy as sp
+from sympy.parsing.sympy_parser import (
+    parse_expr,
+    standard_transformations,
+    implicit_multiplication_application,
+    convert_xor,
 )
 
-# =========================================================
-# PROFESSIONAL STYLING
-# =========================================================
+# ------------------------------------------------------------------
+# Page setup & styling
+# ------------------------------------------------------------------
+st.set_page_config(page_title="Calculator AI", page_icon="🧮", layout="wide")
 
-st.markdown("""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+st.markdown(
+    """
+    <style>
+    .main-title {font-size: 2.6rem; font-weight: 800; margin-bottom: 0;
+                 background: linear-gradient(90deg,#6366f1,#06b6d4);
+                 -webkit-background-clip: text; -webkit-text-fill-color: transparent;}
+    .subtitle {color: #6b7280; margin-top: 0;}
+    .display {background:#0f172a; color:#e2e8f0; border-radius:14px;
+              padding:18px 20px; font-family: 'Courier New', monospace;
+              text-align:right; min-height:96px; margin-bottom:12px;}
+    .display .expr {font-size:1.1rem; color:#94a3b8; word-wrap:break-word;}
+    .display .res  {font-size:2.2rem; font-weight:700; color:#f8fafc; word-wrap:break-word;}
+    .answer-box {background:linear-gradient(135deg,#eef2ff,#ecfeff); border-left:6px solid #6366f1;
+                 border-radius:10px; padding:16px 20px; margin:10px 0; color:#111827;}
+    div.stButton > button {width:100%; height:3.1rem; font-size:1.2rem; font-weight:600;
+                           border-radius:10px;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-:root {
-    --bg: #0b1020;
-    --panel: #151d32;
-    --accent: #7c8cff;
-    --cyan: #35d5d0;
-    --text: #f1f5ff;
-    --muted: #a6b2ca;
-}
+# ------------------------------------------------------------------
+# Session state
+# ------------------------------------------------------------------
+defaults = {"expr": "", "result": "", "history": [], "angle_mode": "Radians"}
+for key, value in defaults.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
 
-.stApp {
-    background: radial-gradient(ellipse at top left, #18264a 0%, #0b1020 55%);
-    color: var(--text);
-    font-family: 'Inter', sans-serif;
-}
+x, y, z, t = sp.symbols("x y z t")
+TRANSFORMS = standard_transformations + (implicit_multiplication_application, convert_xor)
 
-header[data-testid="stHeader"] {
-    background: transparent;
-}
 
-[data-testid="stSidebar"] {
-    background: #10182b;
-    border-right: 1px solid #273451;
-}
+def add_history(kind: str, question: str, answer: str) -> None:
+    st.session_state.history.insert(
+        0,
+        {
+            "Time": datetime.now().strftime("%H:%M:%S"),
+            "Type": kind,
+            "Input": question,
+            "Result": answer,
+        },
+    )
 
-h1, h2, h3, p, label {
-    color: var(--text) !important;
-}
 
-.hero {
-    padding: 30px;
-    border-radius: 20px;
-    background: linear-gradient(120deg, #202e55, #17213a);
-    border: 1px solid #35466f;
-    margin-bottom: 25px;
-}
-
-.hero h1 {
-    font-size: 38px;
-    font-weight: 800;
-    margin-bottom: 8px;
-}
-
-.hero p {
-    color: #bdc9e2 !important;
-}
-
-.metric-card {
-    background: #17223b;
-    padding: 20px;
-    border-radius: 15px;
-    border: 1px solid #304263;
-    min-height: 110px;
-}
-
-.metric-label {
-    color: #a6b2ca;
-    font-size: 13px;
-}
-
-.metric-value {
-    font-size: 27px;
-    font-weight: 800;
-    color: #70e0dc;
-}
-
-.result-card {
-    background: linear-gradient(120deg, #1d3150, #182540);
-    border: 1px solid #45618b;
-    padding: 22px;
-    border-radius: 16px;
-    margin: 15px 0;
-}
-
-.result-value {
-    font-size: 30px;
-    color: #70e0dc;
-    font-weight: 800;
-}
-
-.section-label {
-    color: #7c8cff;
-    font-weight: 700;
-    letter-spacing: 2px;
-    font-size: 12px;
-}
-
-div.stButton > button {
-    background: linear-gradient(110deg, #697cff, #36bfc9);
-    color: white;
-    border: none;
-    border-radius: 10px;
-    font-weight: 700;
-    min-height: 42px;
-}
-
-div.stButton > button:hover {
-    border: 1px solid #a6c9ff;
-    color: white;
-    filter: brightness(1.12);
-}
-
-div[data-testid="stMetric"] {
-    background: #17223b;
-    border: 1px solid #304263;
-    border-radius: 12px;
-    padding: 15px;
-}
-
-.stTextInput input, .stNumberInput input,
-.stTextArea textarea, .stSelectbox div[data-baseweb="select"] {
-    background-color: #17223b !important;
-    color: white !important;
-}
-
-hr {
-    border-color: #304263;
-}
-
-footer {
-    visibility: hidden;
-}
-</style>
-""", unsafe_allow_html=True)
-
-# =========================================================
-# SESSION STATE
-# =========================================================
-
-if "history" not in st.session_state:
-    st.session_state.history = []
-
-if "total_calculations" not in st.session_state:
-    st.session_state.total_calculations = 0
-
-if "expression_input" not in st.session_state:
-    st.session_state.expression_input = ""
-
-def add_history(module, expression, result):
-    st.session_state.history.insert(0, {
-        "Time": datetime.now().strftime("%H:%M:%S"),
-        "Module": module,
-        "Expression": str(expression),
-        "Result": str(result)
-    })
-    st.session_state.total_calculations += 1
-
-def show_result(result, title="Result"):
-    st.markdown(f"""
-    <div class="result-card">
-        <div class="section-label">{title.upper()}</div>
-        <div class="result-value">{result}</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-def safe_expression(expression):
-    expression = expression.strip().replace("^", "**")
-    if not expression:
-        raise ValueError("Please enter an expression.")
-
-    if len(expression) > 300:
-        raise ValueError("Expression is too long.")
-
-    if not re.fullmatch(r"[0-9a-zA-Z_+\-*/().,\s^]+", expression):
-        raise ValueError("Unsupported characters in expression.")
-
-    local_dict = {
-        "sqrt": sp.sqrt,
-        "sin": sp.sin,
-        "cos": sp.cos,
-        "tan": sp.tan,
-        "asin": sp.asin,
-        "acos": sp.acos,
-        "atan": sp.atan,
-        "log": sp.log,
-        "ln": sp.log,
-        "exp": sp.exp,
-        "abs": sp.Abs,
-        "pi": sp.pi,
-        "e": sp.E,
-        "factorial": sp.factorial
+# ------------------------------------------------------------------
+# Expression parsing helpers
+# ------------------------------------------------------------------
+def clean_text(text: str) -> str:
+    """Convert friendly symbols into SymPy-readable text."""
+    text = text.strip()
+    replacements = {
+        "×": "*", "÷": "/", "−": "-", "π": "pi", "√": "sqrt",
+        "²": "^2", "³": "^3", "ln(": "log(",
     }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    # 50% -> (50/100)
+    text = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", text)
+    # log10(...) -> log(..., 10)
+    text = re.sub(r"log10\(([^()]*)\)", r"log(\1, 10)", text)
+    return text
 
-    return sp.sympify(expression, locals=local_dict)
 
-def numeric_data(value):
-    values = re.split(r"[,;\s]+", value.strip())
-    return [float(x) for x in values if x]
-
-# =========================================================
-# SIDEBAR NAVIGATION
-# =========================================================
-
-st.sidebar.markdown("## 🧮 Calculator AI")
-st.sidebar.caption("INTELLIGENT MATHEMATICAL ASSISTANT")
-st.sidebar.divider()
-
-pages = [
-    "🏠 Dashboard",
-    "🧮 AI Calculator",
-    "📐 Algebra",
-    "📊 Statistics",
-    "🔢 Matrix Calculator",
-    "📈 Graphing",
-    "📏 Geometry",
-    "💰 Finance",
-    "📜 History",
-    "ℹ️ About"
-]
-
-page = st.sidebar.radio("NAVIGATION", pages)
-
-st.sidebar.divider()
-st.sidebar.markdown("### ✨ System Status")
-st.sidebar.success("Mathematical Engine Active")
-st.sidebar.caption("Powered by Python + SymPy")
-st.sidebar.caption("Version 1.0.0")
-
-# =========================================================
-# DASHBOARD
-# =========================================================
-
-if page == "🏠 Dashboard":
-
-    st.markdown("""
-    <div class="hero">
-        <div class="section-label">INTELLIGENT MATHEMATICAL PLATFORM</div>
-        <h1>Calculator AI</h1>
-        <p>Solve. Understand. Calculate. Visualize.</p>
-        <p>Your intelligent mathematical assistant for everyday calculations
-        and advanced mathematical operations.</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-    c1, c2, c3 = st.columns(3)
-
-    with c1:
-        st.metric("Total Calculations", st.session_state.total_calculations)
-
-    with c2:
-        st.metric("Mathematical Modules", "8")
-
-    with c3:
-        st.metric("Engine Status", "Active")
-
-    st.markdown("### Explore Mathematical Tools")
-
-    tools = [
-        ("🧮", "AI Calculator", "Evaluate mathematical expressions."),
-        ("📐", "Algebra", "Solve equations and derivatives."),
-        ("📊", "Statistics", "Analyze numerical datasets."),
-        ("🔢", "Matrix", "Perform advanced matrix operations."),
-        ("📈", "Graphing", "Visualize mathematical functions."),
-        ("📏", "Geometry", "Calculate shapes and dimensions.")
-    ]
-
-    for row in range(2):
-        cols = st.columns(3)
-        for col, item in zip(cols, tools[row * 3:(row + 1) * 3]):
-            with col:
-                st.markdown(f"""
-                <div class="metric-card">
-                    <h2>{item[0]}</h2>
-                    <h4>{item[1]}</h4>
-                    <p style="color:#a6b2ca">{item[2]}</p>
-                </div>
-                """, unsafe_allow_html=True)
-
-    st.markdown("### Recent Activity")
-
-    if st.session_state.history:
-        st.dataframe(
-            pd.DataFrame(st.session_state.history[:5]),
-            use_container_width=True,
-            hide_index=True
-        )
+def local_namespace(angle_mode: str = "Radians") -> dict:
+    ns = {
+        "x": x, "y": y, "z": z, "t": t,
+        "pi": sp.pi, "e": sp.E, "E": sp.E,
+        "sqrt": sp.sqrt, "log": sp.log, "exp": sp.exp, "abs": sp.Abs,
+        "factorial": sp.factorial,
+        "asin": sp.asin, "acos": sp.acos, "atan": sp.atan,
+        "sinh": sp.sinh, "cosh": sp.cosh, "tanh": sp.tanh,
+    }
+    if angle_mode == "Degrees":
+        ns["sin"] = lambda a: sp.sin(a * sp.pi / 180)
+        ns["cos"] = lambda a: sp.cos(a * sp.pi / 180)
+        ns["tan"] = lambda a: sp.tan(a * sp.pi / 180)
     else:
-        st.info("Your recent calculations will appear here.")
+        ns["sin"], ns["cos"], ns["tan"] = sp.sin, sp.cos, sp.tan
+    return ns
 
-# =========================================================
-# AI CALCULATOR
-# =========================================================
 
-elif page == "🧮 AI Calculator":
+def to_sympy(text: str, angle_mode: str = "Radians"):
+    return parse_expr(clean_text(text), local_dict=local_namespace(angle_mode),
+                      transformations=TRANSFORMS, evaluate=True)
 
-    st.markdown("## 🧮 Intelligent Calculator")
-    st.caption("Enter a mathematical expression and calculate its result.")
 
-    st.markdown("### Mathematical Expression")
+def pretty_number(value) -> str:
+    """Show integers cleanly and decimals to 10 significant digits."""
+    try:
+        if value.is_Integer:
+            return str(value)
+        if value.is_number and value.is_real:
+            num = float(value)
+            if num.is_integer() and abs(num) < 1e15:
+                return str(int(num))
+            return f"{num:.10g}"
+        if value.is_number:
+            return str(sp.N(value, 10))
+    except Exception:
+        pass
+    return str(value)
 
-    expression = st.text_input(
-        "Enter expression",
-        placeholder="Example: sqrt(25) + 2^5 + sin(pi/2)",
-        key="main_expression"
-    )
 
-    col1, col2 = st.columns([1, 1])
+def evaluate_calc(text: str, angle_mode: str) -> str:
+    expr = to_sympy(text, angle_mode)
+    if expr.free_symbols:
+        return str(sp.simplify(expr))
+    return pretty_number(sp.N(expr, 15))
 
-    with col1:
-        calculate = st.button("⚡ Calculate Result", use_container_width=True)
 
-    with col2:
-        simplify = st.button("✨ Simplify Expression", use_container_width=True)
+# ------------------------------------------------------------------
+# AI Math Assistant (natural-language understanding with SymPy)
+# ------------------------------------------------------------------
+def pick_variable(expr) -> sp.Symbol:
+    syms = sorted(expr.free_symbols, key=lambda s: s.name)
+    if x in syms or not syms:
+        return x
+    return syms[0]
 
-    if calculate or simplify:
-        try:
-            parsed = safe_expression(expression)
 
-            result = sp.simplify(parsed) if simplify else sp.N(parsed)
+def latex(e) -> str:
+    return sp.latex(e)
 
-            if result.has(sp.zoo, sp.nan, sp.oo, -sp.oo):
-                raise ValueError("The expression has an undefined result.")
 
-            show_result(sp.sstr(result))
+def ai_solve(question: str):
+    """
+    Returns (intent, steps) where steps is a list of
+    ("text", str) or ("latex", str) items to render.
+    """
+    q = question.strip()
+    ql = q.lower().rstrip("?").strip()
+    steps = []
 
-            st.markdown("### Mathematical Explanation")
-            st.latex(sp.latex(parsed))
-            st.write("The expression was parsed and evaluated using the SymPy mathematical engine.")
+    # ---- 1. Percentage: "what is 15% of 240" / "15 percent of 240"
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:%|percent)\s*of\s*(\d+(?:\.\d+)?)", ql)
+    if m:
+        p, n = float(m.group(1)), float(m.group(2))
+        ans = p / 100 * n
+        steps += [("text", f"Percentage means 'out of 100', so {p:g}% = {p:g}/100."),
+                  ("latex", rf"\frac{{{p:g}}}{{100}} \times {n:g} = {ans:g}")]
+        return "Percentage", steps, f"{ans:g}"
 
-            add_history("AI Calculator", expression, result)
+    # ---- 2. Square / cube root in words
+    m = re.search(r"(square|cube)\s+root\s+of\s+(.+)", ql)
+    if m:
+        kind, inner = m.group(1), to_sympy(m.group(2))
+        res = sp.sqrt(inner) if kind == "square" else sp.root(inner, 3)
+        res = sp.nsimplify(res)
+        root_sym = r"\sqrt" if kind == "square" else r"\sqrt[3]"
+        steps += [("text", f"Taking the {kind} root:"),
+                  ("latex", rf"{root_sym}{{{latex(inner)}}} = {latex(res)}")]
+        return f"{kind.title()} root", steps, pretty_number(sp.N(res)) if res.is_number else str(res)
 
-        except Exception as error:
-            st.error(f"Unable to calculate: {error}")
+    # ---- 3. Derivative
+    m = re.search(r"(?:derivative|differentiate|d/dx)\s*(?:of)?\s*(.+)", ql)
+    if m:
+        expr = to_sympy(m.group(1))
+        var = pick_variable(expr)
+        d = sp.diff(expr, var)
+        ds = sp.simplify(d)
+        steps += [("text", f"Differentiate with respect to {var}:"),
+                  ("latex", rf"\frac{{d}}{{d{var}}}\left({latex(expr)}\right) = {latex(d)}")]
+        if ds != d:
+            steps += [("text", "Simplified:"), ("latex", latex(ds))]
+        return "Derivative", steps, str(ds)
 
+    # ---- 4. Definite / indefinite integral
+    m = re.search(r"(?:integrate|integral\s+of|integral)\s+(.+?)\s+from\s+(.+?)\s+to\s+(.+)", ql)
+    if m:
+        expr = to_sympy(m.group(1))
+        a, b = to_sympy(m.group(2)), to_sympy(m.group(3))
+        var = pick_variable(expr)
+        anti = sp.integrate(expr, var)
+        val = sp.simplify(sp.integrate(expr, (var, a, b)))
+        steps += [("text", "Find the antiderivative first:"),
+                  ("latex", rf"\int {latex(expr)}\,d{var} = {latex(anti)}"),
+                  ("text", "Apply the limits (upper − lower):"),
+                  ("latex", rf"\int_{{{latex(a)}}}^{{{latex(b)}}} {latex(expr)}\,d{var} = {latex(val)}")]
+        ans = latex(val) if not val.is_number else pretty_number(sp.N(val))
+        return "Definite integral", steps, ans
+    m = re.search(r"(?:integrate|integral\s+of|integral|antiderivative\s+of)\s+(.+)", ql)
+    if m:
+        expr = to_sympy(m.group(1))
+        var = pick_variable(expr)
+        anti = sp.integrate(expr, var)
+        steps += [("text", f"Integrate with respect to {var}:"),
+                  ("latex", rf"\int {latex(expr)}\,d{var} = {latex(anti)} + C")]
+        return "Indefinite integral", steps, f"{anti} + C"
+
+    # ---- 5. Limit: "limit of sin(x)/x as x -> 0"
+    m = re.search(r"limit\s*(?:of)?\s*(.+?)\s+as\s+(\w+)\s*(?:->|→|approaches|tends to)\s*(.+)", ql)
+    if m:
+        expr = to_sympy(m.group(1))
+        var = sp.Symbol(m.group(2))
+        point_txt = m.group(3).replace("infinity", "oo").replace("inf", "oo")
+        point = to_sympy(point_txt)
+        expr = expr.subs(x, var) if var != x else expr
+        res = sp.limit(expr, var, point)
+        steps += [("text", "Evaluate the limit:"),
+                  ("latex", rf"\lim_{{{var} \to {latex(point)}}} {latex(expr)} = {latex(res)}")]
+        return "Limit", steps, str(res)
+
+    # ---- 6. Simplify / factor / expand
+    for word, func, label in [("simplify", sp.simplify, "Simplify"),
+                              ("factorise", sp.factor, "Factor"),
+                              ("factorize", sp.factor, "Factor"),
+                              ("factor", sp.factor, "Factor"),
+                              ("expand", sp.expand, "Expand")]:
+        if ql.startswith(word):
+            expr = to_sympy(q[len(word):].strip().lstrip(":").strip())
+            res = func(expr)
+            steps += [("text", f"{label} the expression:"),
+                      ("latex", rf"{latex(expr)} = {latex(res)}")]
+            return label, steps, str(res)
+
+    # ---- 7. Solve equations (single or system separated by "and" / ",")
+    body = re.sub(r"^(solve|find\s+x|find|roots?\s+of)\s*(for\s+\w+)?\s*:?", "", ql).strip()
+    if "=" in body or ql.startswith("solve") or ql.startswith("roots"):
+        parts = [p for p in re.split(r"\s+and\s+|,|;", body) if p.strip()]
+        equations = []
+        for part in parts:
+            if "=" in part:
+                lhs, rhs = part.split("=", 1)
+                equations.append(sp.Eq(to_sympy(lhs), to_sympy(rhs)))
+            else:
+                equations.append(sp.Eq(to_sympy(part), 0))
+        symbols = sorted(set().union(*[eq.free_symbols for eq in equations]), key=lambda s: s.name)
+        if not symbols:
+            raise ValueError("No variable found to solve for.")
+        if len(equations) == 1:
+            eq = equations[0]
+            var = pick_variable(eq)
+            steps.append(("text", "Write the equation:"))
+            steps.append(("latex", latex(eq)))
+            poly_expr = sp.simplify(eq.lhs - eq.rhs)
+            try:
+                poly = sp.Poly(poly_expr, var)
+                if poly.degree() == 2:
+                    a, b, c = poly.all_coeffs()
+                    disc = sp.simplify(b**2 - 4*a*c)
+                    steps += [("text", "It is a quadratic, so use the quadratic formula:"),
+                              ("latex", r"x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}"),
+                              ("latex", rf"a={latex(a)},\; b={latex(b)},\; c={latex(c)},\; "
+                                        rf"\Delta = b^2-4ac = {latex(disc)}")]
+            except Exception:
+                pass
+            sols = sp.solve(eq, var)
+            steps.append(("text", f"Solve for {var}:"))
+            steps.append(("latex", ", ".join(f"{var} = {latex(s)}" for s in sols) or r"\text{No solution}"))
+            ans = ", ".join(f"{var} = {pretty_number(sp.N(s)) if s.is_number else s}" for s in sols)
+            return "Equation", steps, ans or "No solution"
+        sols = sp.solve(equations, symbols, dict=True)
+        steps.append(("text", "Solve the system of equations:"))
+        steps.append(("latex", r"\begin{cases}" + r"\\".join(latex(e) for e in equations) + r"\end{cases}"))
+        if not sols:
+            return "System of equations", steps, "No solution"
+        for s in sols:
+            steps.append(("latex", ",\\; ".join(f"{latex(k)} = {latex(v)}" for k, v in s.items())))
+        ans = "; ".join(", ".join(f"{k} = {v}" for k, v in s.items()) for s in sols)
+        return "System of equations", steps, ans
+
+    # ---- 8. Fallback: plain arithmetic / expression
+    text = re.sub(r"^(what\s+is|calculate|compute|evaluate|find)\s+", "", ql)
+    text = (text.replace(" plus ", "+").replace(" minus ", "-")
+                .replace(" times ", "*").replace(" multiplied by ", "*")
+                .replace(" divided by ", "/").replace(" over ", "/")
+                .replace(" to the power of ", "^").replace(" squared", "^2")
+                .replace(" cubed", "^3"))
+    expr = to_sympy(text)
+    if expr.free_symbols:
+        res = sp.simplify(expr)
+        steps += [("text", "Simplify the expression:"), ("latex", rf"{latex(expr)} = {latex(res)}")]
+        return "Expression", steps, str(res)
+    val = sp.N(expr, 15)
+    steps += [("text", "Evaluate:"), ("latex", rf"{latex(expr)} = {pretty_number(val)}")]
+    return "Arithmetic", steps, pretty_number(val)
+
+
+# ------------------------------------------------------------------
+# Header + sidebar
+# ------------------------------------------------------------------
+st.markdown('<p class="main-title">🧮 Calculator AI</p>', unsafe_allow_html=True)
+st.markdown('<p class="subtitle">Calculate, ask math questions in plain English, '
+            'and plot graphs — all in one place.</p>', unsafe_allow_html=True)
+
+with st.sidebar:
+    st.header("⚙️ Settings")
+    st.session_state.angle_mode = st.radio("Angle mode (calculator)", ["Radians", "Degrees"],
+                                           index=0 if st.session_state.angle_mode == "Radians" else 1)
     st.divider()
-    st.markdown("### Quick Reference")
-
-    examples = [
-        "sqrt(144)",
-        "2^10",
-        "sin(pi/2)",
-        "log(100, 10)",
-        "factorial(5)",
-        "sqrt(25) + 10"
-    ]
-
-    cols = st.columns(3)
-    for i, example in enumerate(examples):
-        with cols[i % 3]:
-            if st.button(example, key=f"example_{i}", use_container_width=True):
-                try:
-                    result = sp.N(safe_expression(example))
-                    show_result(sp.sstr(result))
-                    add_history("AI Calculator", example, result)
-                except Exception as error:
-                    st.error(str(error))
-
-    st.info("Note: This version uses a deterministic mathematical engine, not an external conversational AI API.")
-
-# =========================================================
-# ALGEBRA
-# =========================================================
-
-elif page == "📐 Algebra":
-
-    st.markdown("## 📐 Algebra & Equation Solver")
-
-    operation = st.selectbox(
-        "Select operation",
-        [
-            "Solve Equation",
-            "Simplify",
-            "Expand",
-            "Factorize",
-            "Derivative",
-            "Integration",
-            "Solve Quadratic Equation"
-        ]
+    st.subheader("💡 Try asking the AI")
+    st.markdown(
+        "- `solve x^2 - 5x + 6 = 0`\n"
+        "- `solve 2x + y = 7 and x - y = 2`\n"
+        "- `derivative of x^3 * sin(x)`\n"
+        "- `integrate x^2 from 0 to 3`\n"
+        "- `limit of sin(x)/x as x -> 0`\n"
+        "- `factor x^3 - 8`\n"
+        "- `what is 15% of 240`\n"
+        "- `square root of 225`"
     )
+    st.divider()
+    st.caption(f"Calculations this session: **{len(st.session_state.history)}**")
 
-    x = sp.symbols("x")
+tab_calc, tab_ai, tab_graph, tab_hist = st.tabs(
+    ["🔢 Calculator", "🤖 AI Math Assistant", "📈 Graph Plotter", "🕘 History"]
+)
 
-    if operation == "Solve Equation":
-        equation = st.text_input("Enter equation", "x^2 + 5*x + 6 = 0")
-
-        if st.button("Solve Equation"):
-            try:
-                left, right = equation.replace("^", "**").split("=")
-                result = sp.solve(
-                    sp.sympify(left) - sp.sympify(right), x
-                )
-                show_result(", ".join(map(str, result)))
-                st.markdown("### Solution")
-                for answer in result:
-                    st.latex(f"x = {sp.latex(answer)}")
-                add_history("Algebra", equation, result)
-            except Exception as error:
-                st.error(f"Invalid equation: {error}")
-
-    elif operation in ["Simplify", "Expand", "Factorize"]:
-        expression = st.text_input("Enter expression", "x^2 + 5*x + 6")
-
-        if st.button("Perform Operation"):
-            try:
-                parsed = safe_expression(expression)
-
-                if operation == "Simplify":
-                    result = sp.simplify(parsed)
-                elif operation == "Expand":
-                    result = sp.expand(parsed)
-                else:
-                    result = sp.factor(parsed)
-
-                show_result(sp.sstr(result))
-                st.latex(sp.latex(result))
-                add_history("Algebra", expression, result)
-
-            except Exception as error:
-                st.error(str(error))
-
-    elif operation in ["Derivative", "Integration"]:
-        expression = st.text_input("Enter function", "x^3 + 2*x")
-
-        if st.button("Calculate"):
-            try:
-                parsed = safe_expression(expression)
-                result = (
-                    sp.diff(parsed, x)
-                    if operation == "Derivative"
-                    else sp.integrate(parsed, x)
-                )
-
-                show_result(sp.sstr(result))
-                st.markdown("### Mathematical Form")
-                st.latex(sp.latex(result))
-                add_history("Algebra", expression, result)
-
-            except Exception as error:
-                st.error(str(error))
-
-    elif operation == "Solve Quadratic Equation":
-
-        c1, c2, c3 = st.columns(3)
-
-        a = c1.number_input("Coefficient a", value=1.0)
-        b = c2.number_input("Coefficient b", value=5.0)
-        c = c3.number_input("Coefficient c", value=6.0)
-
-        if st.button("Find Roots"):
-            if a == 0:
-                st.error("Coefficient a cannot be zero.")
-            else:
-                discriminant = b**2 - 4*a*c
-                root1 = (-b + complex(discriminant)**0.5)/(2*a)
-                root2 = (-b - complex(discriminant)**0.5)/(2*a)
-
-                st.metric("Discriminant", discriminant)
-                st.write(f"Root 1: {root1}")
-                st.write(f"Root 2: {root2}")
-
-                st.latex(r"x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}")
-                add_history("Quadratic", f"{a}x²+{b}x+{c}", f"{root1}, {root2}")
-
-# =========================================================
-# STATISTICS
-# =========================================================
-
-elif page == "📊 Statistics":
-
-    st.markdown("## 📊 Statistical Analysis")
-    st.caption("Analyze numerical datasets with descriptive statistics.")
-
-    uploaded = st.file_uploader("Upload CSV dataset", type=["csv"])
-
-    if uploaded:
+# ------------------------------------------------------------------
+# Tab 1: Calculator
+# ------------------------------------------------------------------
+def press(key: str) -> None:
+    if key == "C":
+        st.session_state.expr, st.session_state.result = "", ""
+    elif key == "⌫":
+        st.session_state.expr = st.session_state.expr[:-1]
+    elif key == "=":
+        expr_text = st.session_state.expr
+        if not expr_text:
+            return
         try:
-            df = pd.read_csv(uploaded)
-            numeric_columns = df.select_dtypes(include=np.number).columns.tolist()
-
-            if numeric_columns:
-                selected = st.selectbox("Select numerical column", numeric_columns)
-                data = df[selected].dropna().tolist()
-                values = np.array(data, dtype=float)
-            else:
-                values = np.array([])
-                st.warning("No numerical columns found.")
-        except Exception as error:
-            st.error(f"Could not read CSV: {error}")
-            values = np.array([])
-    else:
-        raw = st.text_area(
-            "Enter numerical data separated by commas",
-            "10, 20, 20, 30, 40, 50"
-        )
-        try:
-            values = np.array(numeric_data(raw), dtype=float)
+            res = evaluate_calc(expr_text, st.session_state.angle_mode)
+            st.session_state.result = res
+            add_history("Calculator", expr_text, res)
         except Exception:
-            values = np.array([])
-
-    if st.button("Analyze Dataset"):
-        if len(values) == 0:
-            st.error("Enter valid numerical data.")
-        elif not np.isfinite(values).all():
-            st.error("Dataset must contain only finite numbers.")
-        else:
-            mean = np.mean(values)
-            median = np.median(values)
-            mode_result = stats.mode(values, keepdims=True)
-            mode = mode_result.mode[0]
-            variance = np.var(values, ddof=1) if len(values) > 1 else 0
-            std = np.std(values, ddof=1) if len(values) > 1 else 0
-
-            cols = st.columns(4)
-            cols[0].metric("Mean", f"{mean:.3f}")
-            cols[1].metric("Median", f"{median:.3f}")
-            cols[2].metric("Mode", f"{mode:.3f}")
-            cols[3].metric("Count", len(values))
-
-            cols = st.columns(4)
-            cols[0].metric("Minimum", f"{np.min(values):.3f}")
-            cols[1].metric("Maximum", f"{np.max(values):.3f}")
-            cols[2].metric("Variance", f"{variance:.3f}")
-            cols[3].metric("Std Deviation", f"{std:.3f}")
-
-            fig = px.histogram(
-                x=values,
-                nbins=min(20, max(5, len(values))),
-                title="Data Distribution"
-            )
-            fig.update_layout(template="plotly_dark")
-            st.plotly_chart(fig, use_container_width=True)
-
-            fig2 = px.box(x=values, title="Box Plot")
-            fig2.update_layout(template="plotly_dark")
-            st.plotly_chart(fig2, use_container_width=True)
-
-            add_history("Statistics", str(values.tolist()), f"Mean: {mean:.3f}")
-
-# =========================================================
-# MATRIX CALCULATOR
-# =========================================================
-
-elif page == "🔢 Matrix Calculator":
-
-    st.markdown("## 🔢 Matrix Operations")
-
-    st.caption("Enter matrices using Python-style nested lists.")
-
-    operation = st.selectbox(
-        "Matrix operation",
-        [
-            "Addition",
-            "Subtraction",
-            "Multiplication",
-            "Transpose",
-            "Determinant",
-            "Inverse",
-            "Rank",
-            "Eigenvalues"
-        ]
-    )
-
-    default_a = "[[1, 2], [3, 4]]"
-    default_b = "[[5, 6], [7, 8]]"
-
-    matrix_a = st.text_area("Matrix A", default_a)
-    matrix_b = st.text_area(
-        "Matrix B",
-        default_b,
-        disabled=operation in ["Transpose", "Determinant", "Inverse", "Rank", "Eigenvalues"]
-    )
-
-    if st.button("Calculate Matrix Result"):
-        try:
-            import ast
-
-            A = sp.Matrix(ast.literal_eval(matrix_a))
-
-            if A.rows == 0 or A.cols == 0 or A.rows > 20 or A.cols > 20:
-                raise ValueError("Matrix dimensions must be between 1 and 20.")
-
-            if operation in ["Addition", "Subtraction", "Multiplication"]:
-                B = sp.Matrix(ast.literal_eval(matrix_b))
-
-                if B.rows == 0 or B.cols == 0 or B.rows > 20 or B.cols > 20:
-                    raise ValueError("Matrix dimensions must be between 1 and 20.")
-
-                if operation == "Addition":
-                    result = A + B
-                elif operation == "Subtraction":
-                    result = A - B
-                else:
-                    result = A * B
-
-            elif operation == "Transpose":
-                result = A.T
-
-            elif operation == "Determinant":
-                if A.rows != A.cols:
-                    raise ValueError("Determinant requires a square matrix.")
-                result = A.det()
-
-            elif operation == "Inverse":
-                if A.rows != A.cols:
-                    raise ValueError("Inverse requires a square matrix.")
-                if A.det() == 0:
-                    raise ValueError("Matrix is singular and has no inverse.")
-                result = A.inv()
-
-            elif operation == "Rank":
-                result = A.rank()
-
-            else:
-                if A.rows != A.cols:
-                    raise ValueError("Eigenvalues require a square matrix.")
-                result = A.eigenvals()
-
-            show_result(str(result))
-            st.markdown("### Mathematical Representation")
-
-            if isinstance(result, sp.MatrixBase):
-                st.latex(sp.latex(result))
-            else:
-                st.write(result)
-
-            add_history("Matrix", operation, result)
-
-        except Exception as error:
-            st.error(f"Matrix operation failed: {error}")
-
-# =========================================================
-# GRAPHING
-# =========================================================
-
-elif page == "📈 Graphing":
-
-    st.markdown("## 📈 Mathematical Function Plotter")
-
-    functions = st.text_area(
-        "Enter functions (one per line)",
-        "x**2\nsin(x)\ncos(x)"
-    )
-
-    c1, c2 = st.columns(2)
-
-    with c1:
-        xmin = st.number_input("X Minimum", value=-10.0)
-
-    with c2:
-        xmax = st.number_input("X Maximum", value=10.0)
-
-    if st.button("Generate Graph"):
-        try:
-            if xmin >= xmax:
-                raise ValueError("X minimum must be smaller than X maximum.")
-
-            x = sp.symbols("x")
-            x_values = np.linspace(xmin, xmax, 600)
-
-            fig = go.Figure()
-            function_list = [
-                f.strip() for f in functions.splitlines() if f.strip()
-            ]
-
-            if not function_list:
-                raise ValueError("Enter at least one function.")
-
-            for function in function_list:
-                parsed = safe_expression(function)
-                if parsed.free_symbols - {x}:
-                    raise ValueError("Only the variable x is supported.")
-
-                func = sp.lambdify(x, parsed, modules=["numpy"])
-                with np.errstate(all="ignore"):
-                    y_values = func(x_values)
-
-                if np.isscalar(y_values):
-                    y_values = np.full_like(x_values, float(y_values))
-
-                y_values = np.asarray(y_values, dtype=float)
-
-                if y_values.shape != x_values.shape:
-                    raise ValueError("Unable to evaluate this function.")
-
-                y_values[~np.isfinite(y_values)] = np.nan
-
-                fig.add_trace(go.Scatter(
-                    x=x_values,
-                    y=y_values,
-                    mode="lines",
-                    name=f"y = {function}"
-                ))
-
-            fig.update_layout(
-                title="Function Visualization",
-                xaxis_title="X",
-                yaxis_title="Y",
-                template="plotly_dark",
-                hovermode="x unified"
-            )
-
-            st.plotly_chart(fig, use_container_width=True)
-
-        except Exception as error:
-            st.error(f"Graph error: {error}")
-
-# =========================================================
-# GEOMETRY
-# =========================================================
-
-elif page == "📏 Geometry":
-
-    st.markdown("## 📏 Geometry Calculator")
-
-    shape = st.selectbox(
-        "Select geometric shape",
-        ["Circle", "Rectangle", "Square", "Triangle", "Sphere", "Cylinder"]
-    )
-
-    if shape == "Circle":
-        radius = st.number_input("Radius", min_value=0.0, value=5.0)
-
-        if st.button("Calculate Circle"):
-            area = math.pi * radius**2
-            circumference = 2 * math.pi * radius
-
-            st.metric("Area", f"{area:.4f}")
-            st.metric("Circumference", f"{circumference:.4f}")
-
-            st.latex(r"A=\pi r^2")
-            st.latex(r"C=2\pi r")
-
-            add_history("Geometry", f"Circle r={radius}", area)
-
-    elif shape == "Rectangle":
-        length = st.number_input("Length", min_value=0.0, value=10.0)
-        width = st.number_input("Width", min_value=0.0, value=5.0)
-
-        if st.button("Calculate Rectangle"):
-            area = length * width
-            perimeter = 2 * (length + width)
-
-            st.metric("Area", area)
-            st.metric("Perimeter", perimeter)
-
-            add_history("Geometry", "Rectangle", area)
-
-    elif shape == "Square":
-        side = st.number_input("Side", min_value=0.0, value=5.0)
-
-        if st.button("Calculate Square"):
-            st.metric("Area", side**2)
-            st.metric("Perimeter", 4*side)
-            add_history("Geometry", "Square", side**2)
-
-    elif shape == "Triangle":
-        base = st.number_input("Base", min_value=0.0, value=10.0)
-        height = st.number_input("Height", min_value=0.0, value=5.0)
-
-        if st.button("Calculate Triangle"):
-            area = 0.5 * base * height
-            st.metric("Area", area)
-            st.latex(r"A=\frac{1}{2}bh")
-            add_history("Geometry", "Triangle", area)
-
-    elif shape == "Sphere":
-        radius = st.number_input("Radius", min_value=0.0, value=5.0)
-
-        if st.button("Calculate Sphere"):
-            volume = 4/3 * math.pi * radius**3
-            surface = 4 * math.pi * radius**2
-
-            st.metric("Volume", f"{volume:.4f}")
-            st.metric("Surface Area", f"{surface:.4f}")
-
-            add_history("Geometry", "Sphere", volume)
-
-    elif shape == "Cylinder":
-        radius = st.number_input("Radius", min_value=0.0, value=5.0)
-        height = st.number_input("Height", min_value=0.0, value=10.0)
-
-        if st.button("Calculate Cylinder"):
-            volume = math.pi * radius**2 * height
-            surface = 2 * math.pi * radius * (radius + height)
-
-            st.metric("Volume", f"{volume:.4f}")
-            st.metric("Surface Area", f"{surface:.4f}")
-
-            add_history("Geometry", "Cylinder", volume)
-
-# =========================================================
-# FINANCE
-# =========================================================
-
-elif page == "💰 Finance":
-
-    st.markdown("## 💰 Financial Calculator")
-
-    operation = st.selectbox(
-        "Financial calculation",
-        [
-            "Simple Interest",
-            "Compound Interest",
-            "Loan EMI",
-            "Return on Investment",
-            "Future Savings"
-        ]
-    )
-
-    if operation in ["Simple Interest", "Compound Interest"]:
-        principal = st.number_input("Principal Amount", min_value=0.0, value=10000.0)
-        rate = st.number_input("Annual Interest Rate (%)", min_value=0.0, value=5.0)
-        years = st.number_input("Time (Years)", min_value=0.0, value=2.0)
-
-        if operation == "Compound Interest":
-            frequency = st.selectbox("Compounding frequency", [1, 2, 4, 12, 365])
-
-        if st.button("Calculate Interest"):
-            if operation == "Simple Interest":
-                interest = principal * rate * years / 100
-                total = principal + interest
-                st.latex(r"SI=\frac{P\times R\times T}{100}")
-            else:
-                total = principal * (1 + rate/(100*frequency))**(frequency*years)
-                interest = total - principal
-                st.latex(r"A=P\left(1+\frac{r}{n}\right)^{nt}")
-
-            st.metric("Interest", f"{interest:,.2f}")
-            st.metric("Total Amount", f"{total:,.2f}")
-            add_history("Finance", operation, total)
-
-    elif operation == "Loan EMI":
-        principal = st.number_input("Loan Amount", min_value=0.0, value=500000.0)
-        annual_rate = st.number_input("Annual Rate (%)", min_value=0.0, value=8.0)
-        months = st.number_input("Duration (Months)", min_value=1, value=60)
-
-        if st.button("Calculate EMI"):
-            monthly_rate = annual_rate / 1200
-
-            if monthly_rate == 0:
-                emi = principal / months
-            else:
-                emi = principal * monthly_rate * (1+monthly_rate)**months / (
-                    (1+monthly_rate)**months - 1
-                )
-
-            st.metric("Monthly EMI", f"{emi:,.2f}")
-            st.metric("Total Payment", f"{emi*months:,.2f}")
-            st.metric("Total Interest", f"{emi*months-principal:,.2f}")
-
-            add_history("Finance", "Loan EMI", emi)
-
-    elif operation == "Return on Investment":
-        investment = st.number_input("Initial Investment", min_value=0.0, value=10000.0)
-        final_value = st.number_input("Final Value", min_value=0.0, value=15000.0)
-
-        if st.button("Calculate ROI"):
-            if investment == 0:
-                st.error("Investment must be greater than zero.")
-            else:
-                roi = ((final_value-investment)/investment)*100
-                st.metric("Return on Investment", f"{roi:.2f}%")
-                add_history("Finance", "ROI", roi)
-
-    elif operation == "Future Savings":
-        monthly = st.number_input("Monthly Deposit", min_value=0.0, value=5000.0)
-        rate = st.number_input("Annual Return (%)", min_value=0.0, value=6.0)
-        months = st.number_input("Months", min_value=1, value=24)
-
-        if st.button("Calculate Savings"):
-            r = rate / 1200
-
-            if r == 0:
-                total = monthly * months
-            else:
-                total = monthly * (((1+r)**months - 1)/r)
-
-            st.metric("Future Savings", f"{total:,.2f}")
-            st.metric("Total Deposits", f"{monthly*months:,.2f}")
-            st.metric("Estimated Growth", f"{total-monthly*months:,.2f}")
-
-            add_history("Finance", "Future Savings", total)
-
-# =========================================================
-# HISTORY
-# =========================================================
-
-elif page == "📜 History":
-
-    st.markdown("## 📜 Calculation History")
-
-    st.metric("Total Calculations", st.session_state.total_calculations)
-
-    if st.session_state.history:
-
-        df_history = pd.DataFrame(st.session_state.history)
-
-        st.dataframe(
-            df_history,
-            use_container_width=True,
-            hide_index=True
-        )
-
-        csv = df_history.to_csv(index=False).encode("utf-8")
-
-        st.download_button(
-            "📥 Download History CSV",
-            csv,
-            "calculator_history.csv",
-            "text/csv"
-        )
-
-        if st.button("🗑️ Clear History"):
-            st.session_state.history = []
-            st.session_state.total_calculations = 0
-            st.rerun()
-
+            st.session_state.result = "Error"
+    elif key == "Ans":
+        if st.session_state.result not in ("", "Error"):
+            st.session_state.expr += st.session_state.result
     else:
-        st.info("No calculations have been recorded yet.")
+        st.session_state.expr += key
 
-# =========================================================
-# ABOUT
-# =========================================================
 
-elif page == "ℹ️ About":
-
-    st.markdown("""
-    <div class="hero">
-        <div class="section-label">ABOUT THE APPLICATION</div>
-        <h1>Calculator AI</h1>
-        <p>Intelligent Mathematical Assistant</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.markdown("### Our Purpose")
-
-    st.write("""
-    Calculator AI is a mathematical productivity platform designed
-    to help students, educators and professionals solve mathematical
-    problems, explore formulas and visualize functions.
-    """)
-
-    st.markdown("### Technology Stack")
-
-    technologies = pd.DataFrame({
-        "Technology": [
-            "Streamlit",
-            "SymPy",
-            "NumPy",
-            "Pandas",
-            "Plotly",
-            "SciPy"
-        ],
-        "Purpose": [
-            "Interactive web application",
-            "Symbolic mathematics",
-            "Numerical computing",
-            "Data analysis",
-            "Interactive visualizations",
-            "Statistical analysis"
+with tab_calc:
+    left, right = st.columns([3, 2], gap="large")
+    with left:
+        shown_expr = st.session_state.expr or "0"
+        shown_res = st.session_state.result
+        st.markdown(
+            f'<div class="display"><div class="expr">{shown_expr}</div>'
+            f'<div class="res">{shown_res}</div></div>',
+            unsafe_allow_html=True,
+        )
+        keypad = [
+            ["sin(", "cos(", "tan(", "log(", "√("],
+            ["(", ")", "^", "π", "e"],
+            ["7", "8", "9", "÷", "C"],
+            ["4", "5", "6", "×", "⌫"],
+            ["1", "2", "3", "-", "%"],
+            ["0", ".", "Ans", "+", "="],
         ]
-    })
+        for r, row in enumerate(keypad):
+            cols = st.columns(5)
+            for c, key in enumerate(row):
+                btn_type = "primary" if key == "=" else "secondary"
+                cols[c].button(key, key=f"k_{r}_{c}", on_click=press, args=(key,), type=btn_type)
 
-    st.dataframe(technologies, use_container_width=True, hide_index=True)
+    with right:
+        st.subheader("⌨️ Type an expression")
+        typed = st.text_input("Expression", placeholder="e.g. 2^10 + sqrt(81) * sin(pi/6)",
+                              label_visibility="collapsed")
+        if st.button("Calculate", type="primary", key="typed_calc"):
+            if typed.strip():
+                try:
+                    res = evaluate_calc(typed, st.session_state.angle_mode)
+                    st.success(f"**{typed} = {res}**")
+                    add_history("Calculator", typed, res)
+                except Exception as err:
+                    st.error(f"Could not calculate that: {err}")
+        st.info(f"Angle mode: **{st.session_state.angle_mode}** (change it in the sidebar).\n\n"
+                "Supported: `+ - * / ^ %`, `sqrt`, `log` (natural), `log10`, `exp`, `sin/cos/tan`, "
+                "`asin/acos/atan`, `factorial`, `abs`, `pi`, `e`.")
 
-    st.markdown("### Application Modules")
-    st.write("""
-    - Mathematical expression evaluation
-    - Algebra and equation solving
-    - Statistical analysis
-    - Matrix operations
-    - Interactive function graphing
-    - Geometry calculations
-    - Financial calculations
-    - Session-based calculation history
-    """)
+# ------------------------------------------------------------------
+# Tab 2: AI Math Assistant
+# ------------------------------------------------------------------
+with tab_ai:
+    st.subheader("Ask any math question in plain English")
+    question = st.text_area("Your question", height=90,
+                            placeholder="e.g. solve x^2 - 5x + 6 = 0   or   integrate x^2 from 0 to 3")
+    show_steps = st.toggle("Show step-by-step working", value=True)
+    if st.button("✨ Solve with AI", type="primary"):
+        if not question.strip():
+            st.warning("Please type a question first.")
+        else:
+            with st.spinner("Thinking..."):
+                try:
+                    intent, steps, answer = ai_solve(question)
+                    st.markdown(
+                        f'<div class="answer-box"><b>Detected task:</b> {intent}<br>'
+                        f'<span style="font-size:1.4rem;"><b>Answer:</b> {answer}</span></div>',
+                        unsafe_allow_html=True,
+                    )
+                    if show_steps:
+                        with st.expander("📝 Step-by-step solution", expanded=True):
+                            for n, (kind, content) in enumerate(steps, start=1):
+                                if kind == "text":
+                                    st.markdown(f"**Step {n}.** {content}")
+                                else:
+                                    st.latex(content)
+                    add_history(f"AI · {intent}", question, answer)
+                except Exception as err:
+                    st.error("Sorry, I couldn't understand that question. "
+                             "Try rephrasing it like the examples in the sidebar.")
+                    st.caption(f"Details: {err}")
 
-    st.success("Calculator AI is ready to assist with your mathematical calculations.")
+# ------------------------------------------------------------------
+# Tab 3: Graph Plotter
+# ------------------------------------------------------------------
+with tab_graph:
+    st.subheader("Plot functions of x")
+    c1, c2, c3 = st.columns(3)
+    f1 = c1.text_input("f(x)", "sin(x)")
+    f2 = c2.text_input("g(x) (optional)", "x^2/10")
+    f3 = c3.text_input("h(x) (optional)", "")
+    r1, r2, r3 = st.columns(3)
+    x_min = r1.number_input("x min", value=-10.0)
+    x_max = r2.number_input("x max", value=10.0)
+    points = r3.slider("Resolution (points)", 100, 2000, 600, step=100)
 
-# =========================================================
-# FOOTER
-# =========================================================
+    if x_min >= x_max:
+        st.error("x min must be smaller than x max.")
+    else:
+        xs = np.linspace(x_min, x_max, points)
+        fig = go.Figure()
+        colors = ["#6366f1", "#06b6d4", "#f59e0b"]
+        roots = []
+        for label, func_text, color in zip(["f(x)", "g(x)", "h(x)"], [f1, f2, f3], colors):
+            if not func_text.strip():
+                continue
+            try:
+                expr = to_sympy(func_text)
+                f = sp.lambdify(x, expr, modules=["numpy"])
+                ys = np.asarray(f(xs), dtype=float) * np.ones_like(xs)
+                ys[np.abs(ys) > 1e6] = np.nan   # break the line at asymptotes
+                fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=f"{label} = {func_text}",
+                                         line=dict(color=color, width=3)))
+                # Find real roots in range for f(x) only
+                if label == "f(x)":
+                    for i in range(len(xs) - 1):
+                        y0, y1 = ys[i], ys[i + 1]
+                        if np.isfinite(y0) and np.isfinite(y1):
+                            if y0 == 0:
+                                roots.append(round(float(xs[i]), 3))
+                            elif y0 * y1 < 0:
+                                # linear interpolation for a better estimate
+                                roots.append(round(float(xs[i] - y0 * (xs[i + 1] - xs[i]) / (y1 - y0)), 3))
+                    roots = roots[:10]
+            except Exception as err:
+                st.warning(f"Could not plot {label}: {err}")
+        fig.add_hline(y=0, line_color="gray", line_width=1)
+        fig.add_vline(x=0, line_color="gray", line_width=1)
+        fig.update_layout(height=520, template="plotly_white", hovermode="x unified",
+                          xaxis_title="x", yaxis_title="y",
+                          legend=dict(orientation="h", y=1.08))
+        st.plotly_chart(fig)
+        if roots:
+            st.caption(f"Approximate x-intercepts of f(x) in this range: {roots}")
+
+# ------------------------------------------------------------------
+# Tab 4: History
+# ------------------------------------------------------------------
+with tab_hist:
+    st.subheader("Calculation history")
+    if st.session_state.history:
+        df = pd.DataFrame(st.session_state.history)
+        st.dataframe(df, hide_index=True)
+        h1, h2 = st.columns(2)
+        h1.download_button("⬇️ Download as CSV", df.to_csv(index=False).encode("utf-8"),
+                           file_name="calculator_ai_history.csv", mime="text/csv")
+        if h2.button("🗑️ Clear history"):
+            st.session_state.history = []
+            st.rerun()
+    else:
+        st.info("No calculations yet. Results from the calculator and AI assistant will appear here.")
 
 st.divider()
-
-st.markdown("""
-<div style="text-align:center; padding:15px;">
-    <p style="color:#a6b2ca;">
-        🧮 <b>Calculator AI</b> | Intelligent Mathematical Assistant
-    </p>
-    <p style="color:#71809e; font-size:12px;">
-        Built with Python, Streamlit, SymPy, NumPy and Plotly
-    </p>
-</div>
-""", unsafe_allow_html=True)
+st.caption("Calculator AI · Built with Streamlit, SymPy, NumPy and Plotly")
