@@ -24,7 +24,14 @@ from datetime import datetime
 
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
+# Plotly is the preferred interactive chart engine. Keep a native Streamlit
+# fallback so the calculator still starts if an environment misses Plotly.
+try:
+    import plotly.graph_objects as go
+    PLOTLY_AVAILABLE = True
+except ImportError:
+    go = None
+    PLOTLY_AVAILABLE = False
 import streamlit as st
 import sympy as sp
 from sympy.parsing.sympy_parser import (
@@ -496,7 +503,8 @@ with tab_graph:
         st.error("x min must be smaller than x max.")
     else:
         xs = np.linspace(x_min, x_max, points)
-        fig = go.Figure()
+        fig = go.Figure() if PLOTLY_AVAILABLE else None
+        chart_data = {}
         colors = ["#6366f1", "#06b6d4", "#f59e0b"]
         roots = []
         for label, func_text, color in zip(["f(x)", "g(x)", "h(x)"], [f1, f2, f3], colors):
@@ -509,8 +517,11 @@ with tab_graph:
                     raw = np.asarray(f(xs), dtype=complex) * np.ones_like(xs)
                     ys = np.where(np.abs(raw.imag) > 1e-9, np.nan, raw.real).astype(float)
                 ys[np.abs(ys) > 1e6] = np.nan   # break the line at asymptotes
-                fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=f"{label} = {func_text}",
-                                         line=dict(color=color, width=3)))
+                if PLOTLY_AVAILABLE:
+                    fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=f"{label} = {func_text}",
+                                             line=dict(color=color, width=3)))
+                else:
+                    chart_data[f"{label} = {func_text}"] = ys
                 # Find real roots in range for f(x) only
                 if label == "f(x)":
                     finite = ys[np.isfinite(ys)]
@@ -526,12 +537,20 @@ with tab_graph:
                     roots = roots[:10]
             except Exception as err:
                 st.warning(f"Could not plot {label}: {err}")
-        fig.add_hline(y=0, line_color="gray", line_width=1)
-        fig.add_vline(x=0, line_color="gray", line_width=1)
-        fig.update_layout(height=520, template="plotly_white", hovermode="x unified",
-                          xaxis_title="x", yaxis_title="y",
-                          legend=dict(orientation="h", y=1.08))
-        st.plotly_chart(fig)
+        if PLOTLY_AVAILABLE:
+            fig.add_hline(y=0, line_color="gray", line_width=1)
+            fig.add_vline(x=0, line_color="gray", line_width=1)
+            fig.update_layout(height=520, template="plotly_white", hovermode="x unified",
+                              xaxis_title="x", yaxis_title="y",
+                              legend=dict(orientation="h", y=1.08))
+            st.plotly_chart(fig, use_container_width=True)
+        elif chart_data:
+            st.info("Interactive Plotly charts are unavailable in this environment; showing a native Streamlit chart instead.")
+            fallback_df = pd.DataFrame(chart_data, index=xs)
+            fallback_df.index.name = "x"
+            st.line_chart(fallback_df, use_container_width=True)
+        else:
+            st.warning("Enter at least one valid function to display a graph.")
         if roots:
             st.caption(f"Approximate x-intercepts of f(x) in this range: {roots}")
 
