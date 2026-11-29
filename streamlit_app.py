@@ -89,13 +89,15 @@ def add_history(kind: str, question: str, answer: str) -> None:
 # ------------------------------------------------------------------
 def clean_text(text: str) -> str:
     """Convert friendly symbols into SymPy-readable text."""
-    text = text.strip()
+    text = text.strip().rstrip("?").strip()
     replacements = {
         "×": "*", "÷": "/", "−": "-", "π": "pi", "√": "sqrt",
         "²": "^2", "³": "^3", "ln(": "log(",
     }
     for old, new in replacements.items():
         text = text.replace(old, new)
+    # sqrt9 / sqrt 9 -> sqrt(9)
+    text = re.sub(r"sqrt\s*(\d+(?:\.\d+)?)", r"sqrt(\1)", text)
     # 50% -> (50/100)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", text)
     # log10(...) -> log(..., 10)
@@ -121,14 +123,20 @@ def local_namespace(angle_mode: str = "Radians") -> dict:
     return ns
 
 
-def to_sympy(text: str, angle_mode: str = "Radians"):
+def to_sympy(text: str, angle_mode: str = "Radians", evaluate: bool = True):
     return parse_expr(clean_text(text), local_dict=local_namespace(angle_mode),
-                      transformations=TRANSFORMS, evaluate=True)
+                      transformations=TRANSFORMS, evaluate=evaluate)
 
 
 def pretty_number(value) -> str:
     """Show integers cleanly and decimals to 10 significant digits."""
     try:
+        if value.has(sp.zoo) or value.has(sp.nan):
+            return "Undefined"
+        if value == sp.oo:
+            return "∞"
+        if value == -sp.oo:
+            return "-∞"
         if value.is_Integer:
             return str(value)
         if value.is_number and value.is_real:
@@ -158,6 +166,21 @@ def pick_variable(expr) -> sp.Symbol:
     if x in syms or not syms:
         return x
     return syms[0]
+
+
+def split_variable(text: str):
+    """Remove 'with respect to x' / trailing 'dx' and return (clean_text, symbol or None)."""
+    text = text.strip()
+    var = None
+    m = re.search(r"\s*(?:with\s+respect\s+to|wrt|w\.r\.t\.?)\s*([a-z])\s*$", text)
+    if m:
+        var = sp.Symbol(m.group(1))
+        text = text[:m.start()].strip()
+    m = re.search(r"\s+d([a-z])\s*$", text)
+    if m:
+        var = var or sp.Symbol(m.group(1))
+        text = text[:m.start()].strip()
+    return text, var
 
 
 def latex(e) -> str:
@@ -196,8 +219,9 @@ def ai_solve(question: str):
     # ---- 3. Derivative
     m = re.search(r"(?:derivative|differentiate|d/dx)\s*(?:of)?\s*(.+)", ql)
     if m:
-        expr = to_sympy(m.group(1))
-        var = pick_variable(expr)
+        body_txt, var = split_variable(m.group(1))
+        expr = to_sympy(body_txt)
+        var = var or pick_variable(expr)
         d = sp.diff(expr, var)
         ds = sp.simplify(d)
         steps += [("text", f"Differentiate with respect to {var}:"),
@@ -209,21 +233,24 @@ def ai_solve(question: str):
     # ---- 4. Definite / indefinite integral
     m = re.search(r"(?:integrate|integral\s+of|integral)\s+(.+?)\s+from\s+(.+?)\s+to\s+(.+)", ql)
     if m:
-        expr = to_sympy(m.group(1))
-        a, b = to_sympy(m.group(2)), to_sympy(m.group(3))
-        var = pick_variable(expr)
+        body_txt, var = split_variable(m.group(1))
+        expr = to_sympy(body_txt)
+        upper_txt, var2 = split_variable(m.group(3))
+        a, b = to_sympy(m.group(2)), to_sympy(upper_txt)
+        var = var or var2 or pick_variable(expr)
         anti = sp.integrate(expr, var)
         val = sp.simplify(sp.integrate(expr, (var, a, b)))
         steps += [("text", "Find the antiderivative first:"),
                   ("latex", rf"\int {latex(expr)}\,d{var} = {latex(anti)}"),
                   ("text", "Apply the limits (upper − lower):"),
                   ("latex", rf"\int_{{{latex(a)}}}^{{{latex(b)}}} {latex(expr)}\,d{var} = {latex(val)}")]
-        ans = latex(val) if not val.is_number else pretty_number(sp.N(val))
+        ans = pretty_number(sp.N(val)) if val.is_number else str(val)
         return "Definite integral", steps, ans
     m = re.search(r"(?:integrate|integral\s+of|integral|antiderivative\s+of)\s+(.+)", ql)
     if m:
-        expr = to_sympy(m.group(1))
-        var = pick_variable(expr)
+        body_txt, var = split_variable(m.group(1))
+        expr = to_sympy(body_txt)
+        var = var or pick_variable(expr)
         anti = sp.integrate(expr, var)
         steps += [("text", f"Integrate with respect to {var}:"),
                   ("latex", rf"\int {latex(expr)}\,d{var} = {latex(anti)} + C")]
@@ -248,8 +275,8 @@ def ai_solve(question: str):
                               ("factorize", sp.factor, "Factor"),
                               ("factor", sp.factor, "Factor"),
                               ("expand", sp.expand, "Expand")]:
-        if ql.startswith(word):
-            expr = to_sympy(q[len(word):].strip().lstrip(":").strip())
+        if re.match(rf"{word}\b", ql):
+            expr = to_sympy(ql[len(word):].strip().lstrip(":").strip())
             res = func(expr)
             steps += [("text", f"{label} the expression:"),
                       ("latex", rf"{latex(expr)} = {latex(res)}")]
@@ -314,7 +341,11 @@ def ai_solve(question: str):
         steps += [("text", "Simplify the expression:"), ("latex", rf"{latex(expr)} = {latex(res)}")]
         return "Expression", steps, str(res)
     val = sp.N(expr, 15)
-    steps += [("text", "Evaluate:"), ("latex", rf"{latex(expr)} = {pretty_number(val)}")]
+    try:
+        shown = latex(to_sympy(text, evaluate=False))
+    except Exception:
+        shown = latex(expr)
+    steps += [("text", "Evaluate:"), ("latex", rf"{shown} = {pretty_number(val)}")]
     return "Arithmetic", steps, pretty_number(val)
 
 
@@ -428,6 +459,7 @@ with tab_ai:
             with st.spinner("Thinking..."):
                 try:
                     intent, steps, answer = ai_solve(question)
+                    answer = answer.replace("**", "^")
                     st.markdown(
                         f'<div class="answer-box"><b>Detected task:</b> {intent}<br>'
                         f'<span style="font-size:1.4rem;"><b>Answer:</b> {answer}</span></div>',
@@ -473,15 +505,19 @@ with tab_graph:
             try:
                 expr = to_sympy(func_text)
                 f = sp.lambdify(x, expr, modules=["numpy"])
-                ys = np.asarray(f(xs), dtype=float) * np.ones_like(xs)
+                with np.errstate(all="ignore"):
+                    raw = np.asarray(f(xs), dtype=complex) * np.ones_like(xs)
+                    ys = np.where(np.abs(raw.imag) > 1e-9, np.nan, raw.real).astype(float)
                 ys[np.abs(ys) > 1e6] = np.nan   # break the line at asymptotes
                 fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=f"{label} = {func_text}",
                                          line=dict(color=color, width=3)))
                 # Find real roots in range for f(x) only
                 if label == "f(x)":
+                    finite = ys[np.isfinite(ys)]
+                    y_range = float(finite.max() - finite.min()) if finite.size else 0.0
                     for i in range(len(xs) - 1):
                         y0, y1 = ys[i], ys[i + 1]
-                        if np.isfinite(y0) and np.isfinite(y1):
+                        if np.isfinite(y0) and np.isfinite(y1) and abs(y1 - y0) < 0.25 * y_range + 1e-12:
                             if y0 == 0:
                                 roots.append(round(float(xs[i]), 3))
                             elif y0 * y1 < 0:
